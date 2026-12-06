@@ -29,6 +29,13 @@ KINDS: dict[str, tuple[str, ...]] = {
     "restaurant": ('["amenity"="restaurant"]',),
     "cafe": ('["amenity"="cafe"]',),
     "supermarket": ('["shop"="supermarket"]',),
+    # Any shop to buy food on the way, small village ones included.
+    "grocery": (
+        '["shop"="supermarket"]',
+        '["shop"="convenience"]',
+        '["shop"="grocery"]',
+        '["shop"="greengrocer"]',
+    ),
 }
 MIN_INTERVAL_S = 1.0
 CACHE_MAX = 128

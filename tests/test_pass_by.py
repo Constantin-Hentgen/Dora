@@ -69,3 +69,14 @@ def test_query_covers_every_tag_of_every_kind() -> None:
     q = build_query(["clearing", "supermarket"], (48.0, 2.0), 3.0)
     assert q.count("around:3000,48.00000,2.00000") == len(KINDS["clearing"]) + len(KINDS["supermarket"])
     assert '"shop"="supermarket"' in q and q.startswith("[out:json]")
+
+
+@pytest.mark.parametrize("shop", ["supermarket", "convenience", "grocery", "greengrocer"])
+def test_grocery_is_any_food_shop(shop: str) -> None:
+    spot = offset(*START, 2.0, 100)
+    result = find_loops_sync(
+        start={"lat": START[0], "lon": START[1]}, distance_km=8, activity="hiking", pass_by=["grocery"],
+        transport=transport(FakeBRouter(), lambda r: httpx.Response(200, json=overpass_answer({"shop": shop}, spot))),
+        settings=Settings(),
+    )  # fmt: skip
+    assert result.loops[0].passes and result.loops[0].passes[0].kind == "grocery"
