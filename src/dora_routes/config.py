@@ -42,6 +42,13 @@ class Settings(BaseSettings):
     nominatim_url: str = Field(
         "https://nominatim.openstreetmap.org/search", description="Nominatim search endpoint for place names."
     )
+    places_db: str = Field(
+        "~/.cache/dora-routes/places.sqlite",
+        description="Local index of places built by `dora-places`. When the file exists, Overpass is not asked.",
+    )
+    places_extract_url: str = Field(
+        "", description="OpenStreetMap extract (.osm.pbf) of your region, for `dora-places`."
+    )
     overpass_url: str = Field(
         "https://overpass-api.de/api/interpreter",
         description="Overpass endpoint for places to pass by (viewpoints, restaurants…). Self-host it for volume use.",

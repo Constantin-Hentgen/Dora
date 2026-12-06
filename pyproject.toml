@@ -26,8 +26,12 @@ server = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
 ]
+places = [
+    "osmium>=4.3.2",
+]
 
 [project.scripts]
+dora-places = "dora_routes.places:main"
 dora-segments = "dora_routes.segments:main"
 
 [project.urls]
@@ -37,7 +41,7 @@ Changelog = "https://github.com/Constantin-Hentgen/Dora/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
-    "dora-routes[server]",
+    "dora-routes[server,places]",
     "pytest>=8.3",
     "ruff>=0.8",
 ]

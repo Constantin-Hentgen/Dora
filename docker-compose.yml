@@ -21,10 +21,24 @@ services:
       BROUTER_URL: ${BROUTER_URL:-http://brouter:17777/brouter}
     ports:
       - "${DORA_PORT:-8000}:8000"
+    volumes:
+      - places:/places:ro
     depends_on:
       brouter:
         condition: service_started
     restart: unless-stopped
+
+  # Builds the local index of places for `pass_by` from PLACES_EXTRACT_URL (your region, in .env). Not started by
+  # `up`: run `docker compose run --rm places` once, then monthly.
+  places:
+    <<: *dora-image
+    profiles: [places]
+    command: ["dora-places"]
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - places:/places
 
   brouter:
     # Segment files are rebuilt weekly with BRouter's current lookup table (version 11 since BRouter 1.7.10). An older
@@ -64,4 +78,5 @@ services:
     restart: "no"
 
 volumes:
+  places:
   segments:
