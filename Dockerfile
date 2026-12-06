@@ -7,24 +7,27 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
 # Dependencies first: this layer is cached as long as the lockfile does not change.
 COPY pyproject.toml uv.lock ./
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --extra server --no-install-project
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --extra server --extra places --no-install-project
 COPY README.md LICENSE ./
 COPY src ./src
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --extra server --no-editable
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --extra server --extra places --no-editable
 
 FROM python:3.13-slim
 LABEL org.opencontainers.image.source="https://github.com/Constantin-Hentgen/Dora" \
-      org.opencontainers.image.description="Dora: loop routes for running, hiking and cycling, on BRouter and OpenStreetMap" \
+      org.opencontainers.image.description="Dora: loop routes for running, hiking and walking, on BRouter and OpenStreetMap" \
       org.opencontainers.image.licenses="MIT"
+# osmium (dora-places) needs the system expat library.
+RUN apt-get update && apt-get install -y --no-install-recommends libexpat1 && rm -rf /var/lib/apt/lists/*
 # uid 1000, like the BRouter image: both containers can share the segments volume.
 RUN groupadd --gid 1000 dora \
     && useradd --uid 1000 --gid dora --home-dir /app --no-create-home dora \
-    && mkdir -p /app /segments4 \
-    && chown dora:dora /app /segments4
+    && mkdir -p /app /segments4 /places \
+    && chown dora:dora /app /segments4 /places
 COPY --from=build /app/.venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
-    SEGMENTS_DIR=/segments4
+    SEGMENTS_DIR=/segments4 \
+    PLACES_DB=/places/places.sqlite
 WORKDIR /app
 USER dora
 EXPOSE 8000

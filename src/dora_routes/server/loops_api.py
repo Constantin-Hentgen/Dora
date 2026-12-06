@@ -144,7 +144,13 @@ def build_router(cache: ResultCache, transport: httpx.AsyncBaseTransport | None,
         place_out = (
             PlaceOut(name=result.place.name, lat=result.place.lat, lon=result.place.lon) if result.place else None
         )
-        return LoopsResponse(start=start, place=place_out, target_km=round(result.target_km, 2), loops=out)
+        return LoopsResponse(
+            start=start,
+            place=place_out,
+            target_km=round(result.target_km, 2),
+            places_unavailable=result.places_unavailable,
+            loops=out,
+        )
 
     @router.get(
         "/loops/{loop_id}.gpx",

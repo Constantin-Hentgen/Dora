@@ -41,6 +41,7 @@ class LoopsResult:
     request: LoopRequest
     place: Place | None = None
     loops: list[Loop] = field(default_factory=list)
+    places_unavailable: bool = False  # `pass_by` asked, but the places could not be looked up
 
 
 def _geocoder(settings: Settings, transport: httpx.AsyncBaseTransport | None) -> Geocoder:
@@ -81,9 +82,11 @@ async def find_loops(
     done = visited_cells(decode_polyline(t) for t in req.avoid_tracks) if req.avoid_tracks else None
     km = req.target_km()
     pois = []
+    places_unavailable = False
     if req.pass_by:
         radius = radius_for(km, activity) * 1.5
-        pois = await PoiFinder(settings, transport).find(start, radius, req.pass_by)
+        found = await PoiFinder(settings, transport).find(start, radius, req.pass_by)
+        pois, places_unavailable = found or [], found is None
     budget = max(1.0, settings.request_timeout_s - (time.monotonic() - began))
     async with BRouterClient(settings, transport) as client:
         loops = await generate(
@@ -103,7 +106,9 @@ async def find_loops(
         )
     for loop in loops:
         loop.caption = caption(loop, activity, req.surface, req.lang)
-    return LoopsResult(start=start, target_km=km, request=req, place=place, loops=loops)
+    return LoopsResult(
+        start=start, target_km=km, request=req, place=place, loops=loops, places_unavailable=places_unavailable
+    )
 
 
 def find_loops_sync(request: LoopRequest | None = None, **kwargs: Any) -> LoopsResult:

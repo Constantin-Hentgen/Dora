@@ -158,5 +158,8 @@ class PlaceOut(BaseModel):
 class LoopsResponse(BaseModel):
     start: Coordinates
     place: PlaceOut | None = None
+    places_unavailable: bool = Field(
+        False, description="`pass_by` was asked but places could not be looked up: not the same as none nearby."
+    )
     target_km: float
     loops: list[LoopOut]

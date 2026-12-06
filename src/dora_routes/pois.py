@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
@@ -65,12 +67,21 @@ class PoiFinder:
         self._last = 0.0
         self.requests = 0
 
-    async def find(self, center: LatLon, radius_km: float, kinds: list[str]) -> list[Poi]:
-        """Places of the wanted kinds within `radius_km`, nearest first. Best effort: a failure gives none."""
+    async def find(self, center: LatLon, radius_km: float, kinds: list[str]) -> list[Poi] | None:
+        """Places of the wanted kinds within `radius_km`, nearest first, from the local index when there is one, else
+        from Overpass. `None` when they could not be looked up, which is not the same as none being there."""
         kinds = sorted(set(kinds))
         unknown = [k for k in kinds if k not in KINDS]
         if unknown:
             raise ValueError(f"unknown kind(s): {', '.join(unknown)}")
+        from dora_routes.places import query_index  # noqa: PLC0415  (places imports this module)
+
+        local = Path(self.settings.places_db).expanduser()
+        if local.is_file():
+            try:
+                return await asyncio.to_thread(query_index, local, center, radius_km, kinds)
+            except sqlite3.Error as exc:
+                logger.warning("places index %s unreadable, asking Overpass: %r", local, exc)
         key = (round(center[0], 3), round(center[1], 3), round(radius_km), tuple(kinds))
         if key in self._cache:
             return self._cache[key]
@@ -89,18 +100,18 @@ class PoiFinder:
                     elements = response.json().get("elements", [])
             except (httpx.HTTPError, ValueError) as exc:
                 logger.warning("overpass failed, continuing without places: %r", exc)
-                return []  # not cached: the next request may work
+                return None  # not cached: the next request may work
             finally:
                 self._last = time.monotonic()
         found = []
         for el in elements:
             lat = el.get("lat", (el.get("center") or {}).get("lat"))
             lon = el.get("lon", (el.get("center") or {}).get("lon"))
-            kind = _kind_of(el.get("tags", {}), kinds)
-            if lat is None or lon is None or kind is None:
-                continue
             tags = el.get("tags", {})
-            found.append(Poi(kind, tags.get("name") or tags.get("name:fr") or "", float(lat), float(lon)))
+            if lat is None or lon is None:
+                continue
+            name = tags.get("name") or tags.get("name:fr") or ""
+            found += [Poi(kind, name, float(lat), float(lon)) for kind in matching_kinds(tags, kinds)]
         found.sort(key=lambda p: haversine_km(center, (p.lat, p.lon)))
         if len(self._cache) >= CACHE_MAX:
             self._cache.pop(next(iter(self._cache)))
@@ -108,15 +119,13 @@ class PoiFinder:
         return found
 
 
-def _kind_of(tags: dict[str, str], kinds: list[str]) -> str | None:
-    """The first wanted kind whose tag filter matches `tags`."""
-    for kind in kinds:
-        for tag in KINDS[kind]:
-            pairs = [p.split("=", 1) for p in tag.strip("[]").split("][")]
-            if all(
-                (k.strip('"') in tags) if len(p) == 1 else tags.get(k.strip('"')) == v.strip('"')
-                for p in pairs
-                for k, v in [(p[0], p[-1])]
-            ):
-                return kind
-    return None
+def matching_kinds(tags: dict[str, str], kinds: list[str]) -> list[str]:
+    """The wanted kinds whose tag filter matches `tags` (a supermarket is both `supermarket` and `grocery`)."""
+
+    def matches(tag: str) -> bool:
+        pairs = [p.split("=", 1) for p in tag.strip("[]").split("][")]
+        return all(
+            p[0].strip('"') in tags if len(p) == 1 else tags.get(p[0].strip('"')) == p[1].strip('"') for p in pairs
+        )
+
+    return [kind for kind in kinds if any(matches(tag) for tag in KINDS[kind])]
