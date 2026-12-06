@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.0](https://github.com/Constantin-Hentgen/Dora/compare/v0.9.0...v0.10.0) (2026-12-06)
+
+
+### Features
+
+* grocery kind for pass_by ([#83](https://github.com/Constantin-Hentgen/Dora/issues/83)) ([d658780](https://github.com/Constantin-Hentgen/Dora/commit/d658780df2994874ae5630c21ab52139a7df941e))
+* local index of places (dora-places) for pass_by ([#86](https://github.com/Constantin-Hentgen/Dora/issues/86)) ([e789c8c](https://github.com/Constantin-Hentgen/Dora/commit/e789c8cbdb458f7a9bc5a47ea525ae2acbe2522b))
+
 ## [0.9.0](https://github.com/Constantin-Hentgen/Dora/compare/v0.8.1...v0.9.0) (2026-11-22)
 
 
