@@ -138,6 +138,45 @@ def backtrack(points: Sequence[Sequence[float]]) -> float:
     return again / max(1, len(points))
 
 
+def _densify(points: Sequence[Sequence[float]], step_km: float) -> list[tuple[float, float]]:
+    """(lat, lon) every `step_km` at most, so that a long straight segment is not a single point."""
+    out = [(points[0][0], points[0][1])]
+    for a, b in itertools.pairwise(points):
+        n = max(1, math.ceil(haversine_km(a, b) / step_km))
+        out += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(1, n + 1)]
+    return out
+
+
+def retraced_km(points: Sequence[Sequence[float]], near_km: float = 0.025, apart_km: float = 0.3) -> float:
+    """Length of the longest stretch that runs along a part of the track walked earlier: within `near_km` (25 m, which
+    absorbs separately mapped sidewalks) of a point passed more than `apart_km` of track before. 0 for a true loop,
+    half the length for a pure out-and-back, the length of the stem for a loop that leaves and comes back by the same
+    way. Unlike `backtrack`, it is a length, so it means the same on 5 km and on 40 km. Two ways that merely cross
+    give a few metres."""
+    if len(points) < 2:
+        return 0.0
+    pts = _densify(points, 0.01)
+    cum = cumulative_km(pts)
+    lat_step = near_km / KM_PER_DEG_LAT
+    lon_step = near_km / (KM_PER_DEG_LAT * max(0.1, math.cos(math.radians(pts[0][0]))))
+    grid: dict[Cell, list[int]] = {}
+    longest = run = 0.0
+    before = False
+    for i, p in enumerate(pts):
+        cx, cy = int(p[0] // lat_step), int(p[1] // lon_step)
+        again = any(
+            cum[i] - cum[j] > apart_km and haversine_km(p, pts[j]) <= near_km
+            for dx in (-1, 0, 1)
+            for dy in (-1, 0, 1)
+            for j in grid.get((cx + dx, cy + dy), ())
+        )
+        run = run + cum[i] - cum[i - 1] if again and before else 0.0
+        longest = max(longest, run)
+        before = again
+        grid.setdefault((cx, cy), []).append(i)
+    return longest
+
+
 @dataclass(frozen=True)
 class SpurRules:
     """When a waypoint lands in a cul-de-sac (slip road, courtyard, dead-end), BRouter goes in and comes back the same

@@ -25,6 +25,7 @@ from dora_routes.geo import (
     offset,
     path_km,
     remove_spurs,
+    retraced_km,
 )
 from dora_routes.pois import Poi
 
@@ -59,6 +60,7 @@ class Loop:
     spurs_left: int = 0
     spurs_cut: int = 0
     backtrack: float = 0.0
+    retrace_km: float = 0.0  # longest stretch that runs along a part of the loop walked earlier
     novelty: float | None = None
     score: float = 0.0
     caption: str = ""
@@ -288,10 +290,17 @@ def rank(
         if activity.forbidden_ways and lp.stats.share(activity.forbidden_ways) > activity.forbidden_tolerance:
             continue
         lp.backtrack = backtrack(lp.points)
+        lp.retrace_km = retraced_km(lp.points)
         lp.novelty = novelty(lp.points, done) if done is not None else None
         lp.passes = [p for p in pois if distance_to_path_km((p.lat, p.lon), lp.points) <= PASS_BY_KM]
         kept.append(lp)
     kept = [lp for lp in kept if lp.backtrack <= activity.max_backtrack] or kept  # no U-turns when possible
+    if kept:  # never an out-and-back to make the distance: fewer loops rather than a lollipop
+        allowed = max(activity.max_retrace_km, min(lp.retrace_km for lp in kept) + activity.retrace_slack_km)
+        for lp in kept:
+            if lp.retrace_km > allowed:
+                logger.info("loop towards %.0f° dropped: %.0f m of out-and-back", lp.bearing, lp.retrace_km * 1000)
+        kept = [lp for lp in kept if lp.retrace_km <= allowed]
     if never_done:
         kept = [lp for lp in kept if (lp.novelty or 0) >= activity.never_done_min] or sorted(
             kept, key=lambda lp: lp.novelty or 0, reverse=True
@@ -303,6 +312,7 @@ def rank(
             shares=lp.shares,
             crossings=lp.crossings,
             backtrack=lp.backtrack,
+            retrace_km=lp.retrace_km,
             surface=surface,
             novelty=lp.novelty,
             never_done=never_done,

@@ -55,6 +55,7 @@ class Weights:
 
     distance: float = 2.0  # × relative distance error
     backtrack: float = 3.0  # × share of out-and-back
+    retrace: float = 6.0  # × share of the loop in its longest retraced stretch (what the hard limit lets through)
     marked: float = 0.4  # bonus for waymarked trails (validated by the community)
     deserted: float = 1.5
     calm: float = 0.3
@@ -91,6 +92,11 @@ class Activity:
     weights: Weights = field(default_factory=Weights)
     spurs: SpurRules = field(default_factory=SpurRules)
     max_backtrack: float = 0.08  # above: the loop contains an out-and-back; dropped when alternatives exist
+    # A loop must not make its distance by leaving and coming back on the same way. Above `max_retrace_km` of
+    # retraced track a loop is dropped, even if fewer loops than asked are left. A start in a dead-end gives every
+    # loop the same stem: the limit is then the shortest stem found plus `retrace_slack_km`.
+    max_retrace_km: float = 0.25
+    retrace_slack_km: float = 0.15
     never_done_min: float = 0.8  # "never done" = at least 80 % of the loop outside past tracks
     distance_tolerance: float = 0.05  # ±5 % of the asked distance
     distance_tries: int = 3  # BRouter calls per bearing to refit the radius
@@ -123,6 +129,7 @@ class Activity:
         shares: Shares,
         crossings: int,
         backtrack: float,
+        retrace_km: float = 0.0,
         surface: Surface,
         novelty: float | None = None,
         never_done: bool = False,
@@ -138,6 +145,7 @@ class Activity:
         score = (
             -w.distance * abs(km - target_km) / target_km
             - w.backtrack * backtrack
+            - w.retrace * (retrace_km / km if km else 0.0)
             + w.marked * shares.marked
             + w.deserted * shares.deserted
             + w.calm * shares.calm

@@ -70,6 +70,7 @@ def to_out(
         bearing=loop.bearing,
         shares=Shares(deserted=s.deserted, paved=s.paved, crowded=s.crowded, busy=s.busy, marked=s.marked),
         crossings=loop.crossings,
+        out_and_back_m=round(loop.retrace_km * 1000),
         novelty=loop.novelty,
         caption=loop.caption,
         geojson=GeoJSONFeature(
