@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/Constantin-Hentgen/Dora/compare/v0.10.0...v0.11.0) (2026-12-08)
+
+
+### Features
+
+* dora-segments --serve, a long-running mode with a healthcheck and periodic refresh ([#91](https://github.com/Constantin-Hentgen/Dora/issues/91)) ([f4af910](https://github.com/Constantin-Hentgen/Dora/commit/f4af9105201fb6413863d8cb7993a1cb23febc44))
+
 ## [0.10.0](https://github.com/Constantin-Hentgen/Dora/compare/v0.9.0...v0.10.0) (2026-12-06)
 
 
