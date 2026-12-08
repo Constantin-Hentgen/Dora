@@ -12,18 +12,32 @@ Designed for cron:
 - downloads are sequential with a generic User-Agent: no bursts on a free community server;
 - the exit code is non-zero when a tile could not be refreshed, so cron mails you.
 
-BRouter keeps segment files open, so restart it after an update (`docker compose restart brouter`).
+For containers, `--serve` does the same and then stays up (optionally refreshing with `--every 30d`), and `--check`
+is its health check: it reads the directory and the state file written by the last sync, never the network.
+
+BRouter and replaced tiles: its HTTP server builds a new `RoutingEngine` for each request, which opens the tiles it
+needs and closes them when the request ends (`RouteServer` → `RoutingEngine` → `NodesCache.close()`); nothing is cached
+between requests. A tile replaced by rename is therefore used by the next request, and a request in flight keeps
+reading the old file: no restart is needed. This comes from reading the BRouter source, not from a live test. What a
+restart cannot fix is a tile built with a newer lookup table than the BRouter image knows ("lookup version mismatch"):
+that needs a newer BRouter image.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import math
 import os
+import re
+import signal
 import sys
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
 from pathlib import Path
@@ -38,6 +52,13 @@ TILE_DEG = 5
 CHUNK_BYTES = 1 << 20
 # Tiles are 50–400 MB: generous read timeout, but fail fast if the server is unreachable.
 DOWNLOAD_TIMEOUT = httpx.Timeout(60.0, connect=15.0)
+# What the last sync learned, next to the tiles. BRouter only opens `*.rd5`.
+STATE_FILE = ".dora-segments.json"
+# `--serve`: a failed sync is retried after 1 min, 2 min, 4 min… up to 1 h. Never faster: the server is free.
+RETRY_FIRST_S = 60.0
+RETRY_MAX_S = 3600.0
+MIN_EVERY_S = 3600.0
+DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 
 BBox = tuple[float, float, float, float]
 
@@ -55,6 +76,7 @@ class TileResult:
     name: str
     status: TileStatus
     detail: str = ""
+    replaced: bool = False  # an older copy was there: BRouter may have been using it
 
 
 def tile_name(lon: int, lat: int) -> str:
@@ -95,6 +117,7 @@ def sync_tile(client: httpx.Client, base_url: str, name: str, dest: Path, *, for
             stat = path.stat()
             if stat.st_size == size and abs(stat.st_mtime - mtime) < 1:
                 return TileResult(name, TileStatus.CURRENT)
+        replaced = path.exists()
         part = path.with_name(name + ".part")
         try:
             with client.stream("GET", url) as response, part.open("wb") as out:
@@ -111,7 +134,7 @@ def sync_tile(client: httpx.Client, base_url: str, name: str, dest: Path, *, for
             part.unlink(missing_ok=True)
     except (httpx.HTTPError, OSError) as exc:
         return TileResult(name, TileStatus.FAILED, str(exc))
-    return TileResult(name, TileStatus.UPDATED, f"{size / 1e6:.0f} MB" if size >= 0 else "")
+    return TileResult(name, TileStatus.UPDATED, f"{size / 1e6:.0f} MB" if size >= 0 else "", replaced)
 
 
 def sync_segments(
@@ -141,6 +164,144 @@ def sync_segments(
     return results
 
 
+def read_missing(dest: Path) -> set[str]:
+    """Tiles the last syncs found absent upstream (open sea). Empty when there is no readable state file."""
+    try:
+        state = json.loads((dest / STATE_FILE).read_text(encoding="utf-8"))
+        return {name for name in state["missing"] if isinstance(name, str)}
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def record_sync(dest: Path, results: Sequence[TileResult]) -> None:
+    """Remember which tiles do not exist upstream, so that `--check` does not wait for them forever.
+
+    A failed tile keeps what was known about it; the file is replaced atomically, like the tiles."""
+    missing = read_missing(dest)
+    for result in results:
+        if result.status is TileStatus.MISSING:
+            missing.add(result.name)
+        elif result.status in (TileStatus.UPDATED, TileStatus.CURRENT):
+            missing.discard(result.name)
+    state = {"synced_at": datetime.now(UTC).isoformat(timespec="seconds"), "missing": sorted(missing)}
+    part = dest / (STATE_FILE + ".part")
+    part.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    part.replace(dest / STATE_FILE)
+
+
+def absent_tiles(bbox: BBox, dest: Path) -> list[str]:
+    """Tiles of `bbox` that are neither in `dest` nor known to be absent upstream. No network."""
+    missing = read_missing(dest)
+    return [name for name in tiles_for_bbox(bbox) if name not in missing and not (dest / name).is_file()]
+
+
+def check_segments(bbox: BBox, dest: Path) -> int:
+    """Exit code of `--check`: 0 when BRouter can route on `bbox` with what is in `dest`."""
+    absent = absent_tiles(bbox, dest)
+    if absent:
+        print(f"not ready: {len(absent)} tile(s) not in {dest}: {' '.join(absent)}", file=sys.stderr)
+        return 1
+    if not any((dest / name).is_file() for name in tiles_for_bbox(bbox)):
+        print(f"not ready: no segment file in {dest}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def sync_and_record(
+    bbox: BBox,
+    dest: Path,
+    base_url: str,
+    *,
+    user_agent: str,
+    force: bool = False,
+    transport: httpx.BaseTransport | None = None,
+) -> list[TileResult]:
+    """One full sync: download what changed, write the state file, log a summary."""
+    results = sync_segments(bbox, dest, base_url, user_agent=user_agent, force=force, transport=transport)
+    record_sync(dest, results)
+    counts = {s: sum(r.status is s for r in results) for s in TileStatus}
+    logger.info("segments: %s", ", ".join(f"{n} {s}" for s, n in counts.items() if n))
+    replaced = [r.name for r in results if r.replaced]
+    if replaced:
+        logger.info(
+            "%d tile(s) replaced (%s): BRouter opens tiles for each request, so it uses them from the next request "
+            'on, with no restart. If it then answers "lookup version mismatch", its image is older than the tiles: '
+            "update the BRouter image.",
+            len(replaced),
+            " ".join(replaced),
+        )
+    return results
+
+
+def sync_cycle(
+    bbox: BBox, dest: Path, base_url: str, *, user_agent: str, transport: httpx.BaseTransport | None = None
+) -> bool:
+    """One sync of `--serve`. True when no tile failed; an unwritable directory counts as a failure, not a crash."""
+    try:
+        results = sync_and_record(bbox, dest, base_url, user_agent=user_agent, transport=transport)
+    except OSError as exc:
+        logger.warning("sync failed: %s", exc)
+        return False
+    if not any((dest / r.name).exists() for r in results):
+        logger.error("no segment file available in %s: check the bounding box and the base URL", dest)
+    return not any(r.status is TileStatus.FAILED for r in results)
+
+
+def retry_delay(failures: int) -> float:
+    """Seconds to wait after the `failures`-th failed sync in a row (0-based): doubles, then stays at the cap."""
+    return min(RETRY_FIRST_S * 2 ** min(failures, 16), RETRY_MAX_S)
+
+
+class ServeStop(BaseException):
+    """SIGTERM or SIGINT. Not an `Exception`: it must go through `sync_tile`, which then removes its `.part`."""
+
+
+def _raise_stop(signum: int, _frame: object) -> None:
+    raise ServeStop(signal.Signals(signum).name)
+
+
+@contextmanager
+def stop_on_signals() -> Iterator[None]:
+    """Turn SIGTERM and SIGINT into `ServeStop`, raised wherever the main thread is: a sleep or a download.
+
+    A process that runs as PID 1 in a container ignores SIGTERM unless it installs a handler."""
+    previous = {sig: signal.signal(sig, _raise_stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def _sleep(seconds: float | None) -> None:
+    """`None` sleeps until a signal arrives."""
+    while seconds is None:
+        time.sleep(3600)
+    time.sleep(seconds)
+
+
+def serve(sync: Callable[[], bool], *, every: float | None, sleep: Callable[[float | None], None] = _sleep) -> int:
+    """Run `sync` now, then again every `every` seconds (never when `None`), until SIGTERM or SIGINT: exit code 0.
+
+    A failed sync does not end the process: a container that restarts in a loop would hammer the segment server.
+    It is retried after `retry_delay`, while `--check` keeps reporting what is on disk."""
+    failures = 0
+    try:
+        with stop_on_signals():
+            while True:
+                if sync():
+                    failures, delay = 0, every
+                    logger.info("next refresh %s", f"in {delay:.0f} s" if delay else "at the next start")
+                else:
+                    delay = retry_delay(failures)
+                    failures += 1
+                    logger.warning("sync incomplete (%d in a row): retry in %.0f s", failures, delay)
+                sleep(delay)
+    except ServeStop as stop:
+        logger.info("%s received: stopping", stop)
+        return 0
+
+
 def exit_code(results: Sequence[TileResult], dest: Path, *, ok_if_present: bool) -> int:
     """0 when every tile is fresh. With `ok_if_present`, a failed refresh is tolerated when an older copy exists:
     that lets `docker compose up` start BRouter even if the segment server is briefly down."""
@@ -158,6 +319,29 @@ def _parse_bbox(text: str) -> BBox:
     if len(parts) != 4:
         raise argparse.ArgumentTypeError("expected min_lon,min_lat,max_lon,max_lat")
     return parts[0], parts[1], parts[2], parts[3]
+
+
+def parse_duration(text: str) -> float:
+    """`"30d"`, `"12h"`, `"90m"` → seconds. At least one hour: the segment server is rebuilt weekly."""
+    match = re.fullmatch(r"(\d+)([smhdw])", text.strip().lower())
+    if not match:
+        raise argparse.ArgumentTypeError("expected a number and a unit, like 30d, 12h or 90m (units: s, m, h, d, w)")
+    seconds = float(int(match[1]) * DURATION_UNITS[match[2]])
+    if seconds < MIN_EVERY_S:
+        raise argparse.ArgumentTypeError("at least 1h: the segment server is free and rebuilt about weekly")
+    return seconds
+
+
+def _invalid_flags(args: argparse.Namespace) -> str | None:
+    if args.every is not None and not args.serve:
+        return "--every needs --serve"
+    if args.check and (args.serve or args.force or args.dry_run or args.ok_if_present):
+        return "--check only reads the directory: it cannot be combined with another mode"
+    if args.serve and args.dry_run:
+        return "--serve cannot be combined with --dry-run"
+    if args.serve and args.force:
+        return "--serve cannot be combined with --force: every start would download everything again"
+    return None
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -178,24 +362,38 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--ok-if-present",
         action="store_true",
-        help="exit 0 when a refresh fails but an older copy of the tile exists (for container start-up)",
+        help="exit 0 when a refresh fails but an older copy of the tile exists (one-shot container; moot with --serve)",
+    )
+    parser.add_argument(
+        "--serve",
+        action="store_true",
+        help="sync, then keep running until SIGTERM (for containers); a failed sync is retried, not fatal",
+    )
+    parser.add_argument(
+        "--every",
+        type=parse_duration,
+        metavar="DURATION",
+        help="with --serve: refresh at this interval, e.g. 30d or 12h (default: only at start)",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="exit 0 when every tile of the bounding box is there (no network: for a Docker healthcheck)",
     )
     args = parser.parse_args(argv)
+    if (invalid := _invalid_flags(args)) is not None:
+        parser.error(invalid)
+    if args.check:
+        return check_segments(args.bbox, args.dir)
     logging.basicConfig(level=settings.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-    results = sync_segments(
-        args.bbox,
-        args.dir,
-        args.base_url,
-        user_agent=settings.http_user_agent(),
-        force=args.force,
-        dry_run=args.dry_run,
-    )
     if args.dry_run:
-        print("\n".join(r.name for r in results))
+        print("\n".join(tiles_for_bbox(args.bbox)))
         return 0
-    counts = {s: sum(r.status is s for r in results) for s in TileStatus}
-    logger.info("segments: %s", ", ".join(f"{n} {s}" for s, n in counts.items() if n))
+    user_agent = settings.http_user_agent()
+    if args.serve:
+        return serve(lambda: sync_cycle(args.bbox, args.dir, args.base_url, user_agent=user_agent), every=args.every)
+    results = sync_and_record(args.bbox, args.dir, args.base_url, user_agent=user_agent, force=args.force)
     return exit_code(results, args.dir, ok_if_present=args.ok_if_present)
 
 

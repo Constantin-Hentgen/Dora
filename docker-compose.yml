@@ -1,9 +1,8 @@
 # Dora + a self-hosted BRouter. `docker compose up -d` on a fresh machine:
 #   1. `segments` downloads the BRouter rd5 tiles for SEGMENTS_BBOX (default: France, ~1.5 GB, first run only),
-#   2. `brouter` starts once they are there,
+#   2. `brouter` starts once they are there (`segments` is healthy),
 #   3. `dora` serves the API on http://localhost:${DORA_PORT:-8000} (OpenAPI docs at /docs).
-# Monthly segment refresh (cron), see the wiki page "Self-hosting":
-#   0 4 1 * *  cd /path/to/dora && docker compose run --rm segments && docker compose restart brouter
+# `segments` then stays up and refreshes the tiles every SEGMENTS_EVERY (default 30d): no cron, no restart of `brouter`.
 name: dora
 
 # Built from this checkout (there is no published image).
@@ -63,19 +62,30 @@ services:
     #   - "17777:17777"
     depends_on:
       segments:
-        condition: service_completed_successfully
+        condition: service_healthy
     restart: unless-stopped
 
   segments:
     <<: *dora-image
-    # --ok-if-present: if the segment server is briefly down, start with the tiles we already have.
-    command: ["dora-segments", "--ok-if-present"]
+    # --serve: sync the tiles, then stay up and refresh them every SEGMENTS_EVERY. If the segment server is down, it
+    # keeps the tiles it has and retries later (1 min, 2 min… up to 1 h) instead of exiting.
+    # The one-shot form still works: `command: ["dora-segments", "--ok-if-present"]`, `restart: "no"`,
+    # `healthcheck: {disable: true}`, and `condition: service_completed_successfully` in `brouter`.
+    command: ["dora-segments", "--serve", "--every", "${SEGMENTS_EVERY:-30d}"]
     env_file:
       - path: .env
         required: false
     volumes:
       - segments:/segments4
-    restart: "no"
+    # Replaces the image's HEALTHCHECK (the API on :8000, which does not run here). --check reads the volume only, no
+    # network. It needs the same SEGMENTS_BBOX and SEGMENTS_DIR as the command: both come from the environment.
+    healthcheck:
+      test: ["CMD", "dora-segments", "--check"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 1h # the first download: "starting", not "unhealthy", while it runs
+    restart: unless-stopped
 
 volumes:
   places:
