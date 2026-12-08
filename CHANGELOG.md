@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.1](https://github.com/Constantin-Hentgen/Dora/compare/v0.11.0...v0.11.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* drop loops that leave and come back by the same way ([#94](https://github.com/Constantin-Hentgen/Dora/issues/94)) ([8692603](https://github.com/Constantin-Hentgen/Dora/commit/8692603f8985fd707298c53a84ac58e4ac9caa89))
+
 ## [0.11.0](https://github.com/Constantin-Hentgen/Dora/compare/v0.10.0...v0.11.0) (2026-12-08)
 
 
