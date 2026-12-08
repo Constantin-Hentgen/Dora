@@ -41,6 +41,37 @@ def test_score_follows_wanted_surface_and_crossings() -> None:
     assert score(6, 6, road, 6, Surface.PAVED) > score(6, 6, road, 60, Surface.PAVED)  # fewer crossings
 
 
+SQUARE = line(48.8, 2.3, 0.001, 0, 10) + line(48.809, 2.31, -0.001, 0, 10) + [(48.8, 2.3, None)]
+
+
+def lollipop(stem_points: int) -> list:
+    """The square, reached by a stem of `stem_points` × 111 m walked out and back."""
+    stem = line(48.8 - 0.001 * stem_points, 2.3, 0.001, 0, stem_points)
+    return stem + SQUARE + stem[::-1]
+
+
+def test_a_loop_that_leaves_and_comes_back_by_the_same_way_is_dropped() -> None:
+    good = fake_loop(0, 0.2, points=SQUARE)
+    bad = fake_loop(120, 0.9, points=lollipop(8))  # 890 m of stem, and by far the best score otherwise
+    kept = rank([good, bad], target_km=6, activity=RUNNING, surface=Surface.MIXED, count=2)
+    assert [lp.bearing for lp in kept] == [0]  # two were asked: one true loop beats a second, bad one
+    assert kept[0].retrace_km < 0.05 < bad.retrace_km
+
+
+def test_a_start_in_a_dead_end_keeps_the_loops_with_the_shortest_stem() -> None:
+    # Every loop has to walk the same 440 m out of the dead-end: that is allowed, 1 km more is not.
+    short = fake_loop(0, 0.5, points=lollipop(4))
+    long = fake_loop(120, 0.9, points=lollipop(14))
+    kept = rank([short, long], target_km=6, activity=RUNNING, surface=Surface.MIXED, count=2)
+    assert [lp.bearing for lp in kept] == [0]
+    assert kept[0].retrace_km == pytest.approx(0.44, abs=0.1)
+
+
+def test_what_is_left_of_an_out_and_back_costs_in_the_score() -> None:
+    kw = {"km": 6, "target_km": 6, "shares": shares(deserted=0.8), "crossings": 0, "backtrack": 0.0}
+    assert RUNNING.score(**kw, surface=Surface.MIXED) > RUNNING.score(**kw, surface=Surface.MIXED, retrace_km=0.2)
+
+
 def fake_loop(bearing: float, deserted: float, points=LOOP_PTS, spurs_left: int = 0) -> Loop:
     return Loop(points=list(points), km=6, bearing=bearing, shares=shares(deserted=deserted), spurs_left=spurs_left)
 

@@ -14,6 +14,7 @@ from dora_routes.geo import (
     offset,
     path_km,
     remove_spurs,
+    retraced_km,
     visited_cells,
 )
 
@@ -40,6 +41,26 @@ def test_offset_and_distance_agree() -> None:
     lat, lon = offset(48.85, 2.35, 2.0, 90)
     assert haversine_km((48.85, 2.35), (lat, lon)) == pytest.approx(2.0, rel=0.01)
     assert bearing_gap(350, 10) == 20 and bearing_gap(0, 180) == 180
+
+
+def test_retraced_km_measures_the_stem_of_a_lollipop() -> None:
+    # 0.001° of latitude is 111 m; 0.01° of longitude at 48.8° N is 733 m.
+    square = line(48.8, 2.3, 0.001, 0, 10) + line(48.809, 2.31, -0.001, 0, 10)  # up one side, down another: a loop
+    assert retraced_km(square + square[:1]) < 0.05
+    stem = line(48.79, 2.3, 0.001, 0, 10)  # 1 km south of the square, walked out and back
+    lollipop = stem + square + square[:1] + stem[::-1]
+    assert retraced_km(lollipop) == pytest.approx(1.1, abs=0.1)
+    out = line(48.8, 2.3, 0.001, 0, 21)  # 2.2 km out and back: all of the way back is retraced, less the turn
+    assert retraced_km(out + out[::-1]) == pytest.approx(2.0, abs=0.15)
+    assert retraced_km([]) == 0 and retraced_km(out[:1]) == 0
+
+
+def test_retraced_km_ignores_a_crossing_and_a_parallel_way() -> None:
+    east = [(48.8, 2.3 + 0.0005 * k, None) for k in range(21)]  # 730 m eastwards
+    north = line(48.797, 2.305, 0.0005, 0, 13)  # crosses it at a right angle
+    assert retraced_km([*east, (48.797, 2.31, None), *north]) < 0.06
+    far = [(48.8005, 2.31 - 0.0005 * k, None) for k in range(21)]  # back 55 m further north: another way
+    assert retraced_km(east + far) == 0
 
 
 def test_backtrack_detects_out_and_back() -> None:

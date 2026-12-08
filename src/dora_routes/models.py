@@ -140,6 +140,10 @@ class LoopOut(BaseModel):
     bearing: float = Field(description="Direction the loop heads to from the start, in degrees (0 = north).")
     shares: Shares
     crossings: int = Field(description="Pedestrian crossings and traffic lights passed.")
+    out_and_back_m: int = Field(
+        0,
+        description="Longest stretch that runs along a part of the loop walked earlier, in metres. 0 for a true loop.",
+    )
     novelty: float | None = Field(None, description="Share never done before; set with avoid_tracks or never_done.")
     caption: str
     geojson: GeoJSONFeature
